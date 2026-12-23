@@ -1,0 +1,16 @@
+.settings-feedback { display: flex; align-items: center; justify-content: space-between; gap: 10px; margin: 0 0 14px; padding: 10px 12px; border: 1px solid #dfe8f5; border-radius: 7px; color: #526b91; background: #f5f8fd; font-size: 10px; }
+.settings-feedback .loading-ring { flex: 0 0 auto; width: 17px; height: 17px; }
+.settings-feedback-error, .settings-inline-error { border-color: #f1d5d0; color: #a6574e; background: #fff0ed; }
+.settings-feedback-success { border-color: #d6ecdf; color: #337b60; background: #eaf7f0; }
+.settings-inline-error { margin-top: 12px; padding: 9px 11px; border-radius: 7px; font-size: 9px; }
+.settings-security-note { display: flex; align-items: flex-start; gap: 11px; padding: 14px; border: 1px solid #e6edf7; border-radius: 9px; background: #f8fafd; }
+.settings-security-icon { display: grid; place-items: center; width: 31px; height: 31px; flex: 0 0 auto; border-radius: 8px; color: #567cb8; background: #eaf1fb; }
+.settings-security-note strong { color: #43536a; font-size: 10px; }
+.settings-security-note p { margin: 5px 0 0; color: #8793a3; font-size: 9px; line-height: 1.55; }
+.settings-form-grid input:disabled { color: #9aa5b3; background: #f7f8fa; }
+.settings-content .setting-row select { max-width: 48%; }
+@media (max-width: 600px) {
+  .settings-feedback { align-items: flex-start; flex-direction: column; }
+  .settings-content .setting-row { flex-direction: column; }
+  .settings-content .setting-row select { width: 100%; max-width: none; }
+}
