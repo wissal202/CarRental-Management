@@ -145,8 +145,8 @@ export default function Dashboard() {
     <PageHeading eyebrow="VOTRE ACTIVITÉ EN UN COUP D’ŒIL" title="Tableau de bord" description="Vue d’ensemble des opérations de votre agence." />
     {status === 'error' && <div className="dashboard-load-error" role="alert">{error}</div>}
     <section className="stats-grid">
-      <StatCard label="Véhicules" value={status === 'ready' ? fleet.total : loadingValue} note={status === 'ready' ? `${fleet.available ?? 0} disponibles` : 'Données Oracle'} icon="vehicles" tone="blue" />
-      <StatCard label="Locations actives" value={status === 'ready' ? rentals.active : loadingValue} note={status === 'ready' ? `${rentals.total ?? 0} locations au total` : 'Données Oracle'} icon="rental" tone="violet" />
+      <StatCard label="Véhicules" value={status === 'ready' ? fleet.total : loadingValue} note={status === 'ready' ? `${fleet.available ?? 0} disponibles` : 'Données PostgreSQL'} icon="vehicles" tone="blue" />
+      <StatCard label="Locations actives" value={status === 'ready' ? rentals.active : loadingValue} note={status === 'ready' ? `${rentals.total ?? 0} locations au total` : 'Données PostgreSQL'} icon="rental" tone="violet" />
       <StatCard label="Clients" value={status === 'ready' ? clients.total : loadingValue} note="Clients enregistrés" icon="clients" tone="orange" />
       <StatCard label="Revenus du mois" value={status === 'ready' ? money(financial.receivedThisMonth) : loadingValue} note="MAD · paiements confirmés" icon="payment" tone="green" />
     </section>

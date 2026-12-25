@@ -1,7 +1,7 @@
 import 'dotenv/config';
 import { once } from 'node:events';
 import app from './app.js';
-import { closePool, initializePool } from './config/database.js';
+import { closePool } from './config/database.js';
 
 const port = Number(process.env.PORT) || 3000;
 
@@ -14,26 +14,15 @@ function safeErrorCode(error) {
 async function closePoolSafely() {
   try {
     await closePool();
-    console.log('Oracle connection pool closed.');
+    console.log('PostgreSQL connection pool closed.');
     return true;
   } catch (error) {
-    console.error(`Oracle connection pool shutdown failed (${safeErrorCode(error)}).`);
+    console.error(`PostgreSQL connection pool shutdown failed (${safeErrorCode(error)}).`);
     return false;
   }
 }
 
 async function startServer() {
-  try {
-    await initializePool();
-  } catch (error) {
-    console.error(`Oracle connection pool initialization failed (${safeErrorCode(error)}). HTTP server was not started.`);
-    await closePoolSafely();
-    process.exitCode = 1;
-    return;
-  }
-
-  console.log('Oracle connection pool initialized successfully.');
-
   const server = app.listen(port);
   try {
     await once(server, 'listening');

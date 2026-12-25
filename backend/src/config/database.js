@@ -1,34 +1,54 @@
 import 'dotenv/config';
-import oracledb from 'oracledb';
+import pg from 'pg';
 
+const { Pool } = pg;
 let pool;
 
-export async function initializePool() {
+export function initializePool() {
   if (pool) return pool;
+  if (!process.env.DATABASE_URL) throw new Error('DATABASE_URL must be set in the backend environment.');
 
-  const { ORACLE_USER, ORACLE_PASSWORD, ORACLE_CONNECT_STRING } = process.env;
-  if (!ORACLE_USER || !ORACLE_PASSWORD || !ORACLE_CONNECT_STRING) {
-    throw new Error('Set ORACLE_USER, ORACLE_PASSWORD, and ORACLE_CONNECT_STRING in backend/.env');
-  }
-
-  pool = await oracledb.createPool({
-    user: ORACLE_USER,
-    password: ORACLE_PASSWORD,
-    connectString: ORACLE_CONNECT_STRING,
-    poolMin: 1,
-    poolMax: 5,
-    poolIncrement: 1,
+  pool = new Pool({
+    connectionString: process.env.DATABASE_URL,
+    // Neon requires TLS. Do not disable certificate verification in production.
+    ssl: { rejectUnauthorized: true },
+    max: Number(process.env.PGPOOL_MAX) || 5,
+    idleTimeoutMillis: 30_000,
+    connectionTimeoutMillis: 10_000,
   });
+  pool.on('error', (error) => console.error(`Unexpected PostgreSQL pool error (${error.code || 'UNKNOWN'}).`));
   return pool;
 }
 
+export function getPool() {
+  return initializePool();
+}
+
 export async function getConnection() {
-  return (await initializePool()).getConnection();
+  return initializePool().connect();
+}
+
+export async function withTransaction(operation) {
+  const client = await getConnection();
+  try {
+    await client.query('BEGIN');
+    const result = await operation(client);
+    await client.query('COMMIT');
+    return result;
+  } catch (error) {
+    try { await client.query('ROLLBACK'); } catch (rollbackError) {
+      console.error(`PostgreSQL rollback failed (${rollbackError.code || 'UNKNOWN'}).`);
+    }
+    throw error;
+  } finally {
+    client.release();
+  }
 }
 
 export async function closePool() {
   if (pool) {
-    await pool.close(10);
+    const currentPool = pool;
     pool = undefined;
+    await currentPool.end();
   }
 }

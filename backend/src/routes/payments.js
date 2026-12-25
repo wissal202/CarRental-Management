@@ -1,253 +1,39 @@
 import { Router } from 'express';
-import oracledb from 'oracledb';
-import { getConnection } from '../config/database.js';
-
+import { getPool, withTransaction } from '../config/database.js';
 const router = Router();
-
-const PAYMENT_DETAILS_SQL = `
-  SELECT p.PAYMENT_ID AS PAYMENT_ID,
-         p.RENTAL_ID AS RENTAL_ID,
-         p.AMOUNT AS AMOUNT,
-         p.PAYMENT_DATE AS PAYMENT_DATE,
-         p.METHOD AS METHOD,
-         p.STATUS AS STATUS,
-         p.REFERENCE AS REFERENCE,
-         r.CLIENT_ID AS CLIENT_ID,
-         r.VEHICLE_ID AS VEHICLE_ID,
-         r.START_DATE AS START_DATE,
-         r.END_DATE AS END_DATE,
-         r.ACTUAL_RETURN_DATE AS ACTUAL_RETURN_DATE,
-         r.DAILY_RATE AS DAILY_RATE,
-         r.TOTAL_AMOUNT AS RENTAL_TOTAL_AMOUNT,
-         r.STATUS AS RENTAL_STATUS,
-         c.FIRST_NAME AS CLIENT_FIRST_NAME,
-         c.LAST_NAME AS CLIENT_LAST_NAME,
-         c.PHONE AS CLIENT_PHONE,
-         c.EMAIL AS CLIENT_EMAIL,
-         v.BRAND AS VEHICLE_BRAND,
-         v.MODEL AS VEHICLE_MODEL,
-         v.REGISTRATION_NUMBER AS VEHICLE_REGISTRATION_NUMBER
-    FROM CARRENTAL_OWNER.PAYMENTS p
-    JOIN CARRENTAL_OWNER.RENTALS r ON r.RENTAL_ID = p.RENTAL_ID
-    JOIN CARRENTAL_OWNER.CLIENTS c ON c.CLIENT_ID = r.CLIENT_ID
-    JOIN CARRENTAL_OWNER.VEHICLES v ON v.VEHICLE_ID = r.VEHICLE_ID`;
-
-function safeErrorCode(error) {
-  return typeof error?.code === 'string' && /^[A-Z0-9_-]+$/.test(error.code)
-    ? error.code
-    : 'UNKNOWN';
-}
-
-function isPositiveInteger(value) {
-  return Number.isSafeInteger(Number(value)) && Number(value) > 0;
-}
-
-function respondWithDatabaseError(response, error, action) {
-  const code = safeErrorCode(error);
-  console.error(`Failed to ${action} (${code}).`);
-
-  const knownErrors = {
-    'ORA-20010': [404, 'The rental was not found.'],
-    'ORA-20011': [400, 'Payment amount must be greater than zero.'],
-    'ORA-20012': [400, 'Unsupported payment method.'],
-    'ORA-20013': [409, 'Payment amount exceeds the outstanding rental balance.'],
-    'ORA-02291': [404, 'The rental was not found.'],
-  };
-  const [status, message] = knownErrors[code] ?? [500, 'Unable to complete the payment operation.'];
-  response.status(status).json({ error: { message } });
-}
-
-async function findPayment(connection, paymentId) {
-  const result = await connection.execute(
-    `${PAYMENT_DETAILS_SQL}\n   WHERE p.PAYMENT_ID = :paymentId`,
-    { paymentId },
-    { outFormat: oracledb.OUT_FORMAT_OBJECT },
-  );
-  return result.rows?.[0] ?? null;
-}
-
-router.get('/', async (_request, response) => {
-  let connection;
+const detail = `SELECT p.payment_id AS "PAYMENT_ID",p.rental_id AS "RENTAL_ID",p.amount AS "AMOUNT",p.payment_date AS "PAYMENT_DATE",p.method AS "METHOD",p.status AS "STATUS",p.reference AS "REFERENCE",r.client_id AS "CLIENT_ID",r.vehicle_id AS "VEHICLE_ID",r.start_date AS "START_DATE",r.end_date AS "END_DATE",r.actual_return_date AS "ACTUAL_RETURN_DATE",r.daily_rate AS "DAILY_RATE",r.total_amount AS "RENTAL_TOTAL_AMOUNT",r.status AS "RENTAL_STATUS",c.first_name AS "CLIENT_FIRST_NAME",c.last_name AS "CLIENT_LAST_NAME",c.phone AS "CLIENT_PHONE",c.email AS "CLIENT_EMAIL",v.brand AS "VEHICLE_BRAND",v.model AS "VEHICLE_MODEL",v.registration_number AS "VEHICLE_REGISTRATION_NUMBER" FROM payments p JOIN rentals r ON r.rental_id=p.rental_id JOIN clients c ON c.client_id=r.client_id JOIN vehicles v ON v.vehicle_id=r.vehicle_id`;
+const validId = (x) => Number.isSafeInteger(Number(x)) && Number(x) > 0;
+async function find(id) { const { rows } = await getPool().query(`${detail} WHERE p.payment_id=$1`, [id]); return rows[0] ?? null; }
+const fail = (res, e, action) => { console.error(`Failed to ${action} (${e?.code || 'UNKNOWN'}).`); const map = { RENTAL_MISSING: [404, 'The rental was not found.'], PAYMENT_AMOUNT: [400, 'Payment amount must be greater than zero.'], PAYMENT_METHOD: [400, 'Unsupported payment method.'], PAYMENT_OVER: [409, 'Payment amount exceeds the outstanding rental balance.'], '23503': [404, 'The rental was not found.'] }; const [status, message] = map[e.code] || [500, 'Unable to complete the payment operation.']; res.status(status).json({ error: { message } }); };
+router.get('/', async (_req, res) => { try { const { rows } = await getPool().query(`${detail} ORDER BY p.payment_date DESC,p.payment_id DESC`); res.json({ data: rows, count: rows.length }); } catch (e) { fail(res, e, 'retrieve payments'); } });
+router.get('/rentals/:rentalId/balance', async (req, res) => {
+  if (!validId(req.params.rentalId)) return res.status(400).json({ error: { message: 'Provide a valid rental ID.' } });
   try {
-    connection = await getConnection();
-    const result = await connection.execute(
-      `${PAYMENT_DETAILS_SQL}\n   ORDER BY p.PAYMENT_DATE DESC, p.PAYMENT_ID DESC`,
-      [],
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
-    );
-    const payments = result.rows ?? [];
-    response.json({ data: payments, count: payments.length });
-  } catch (error) {
-    respondWithDatabaseError(response, error, 'retrieve payments');
-  } finally {
-    if (connection) {
-      try {
-        await connection.close();
-      } catch (error) {
-        console.error(`Failed to release Oracle connection (${safeErrorCode(error)}).`);
-      }
-    }
-  }
+    const { rows } = await getPool().query(`SELECT r.rental_id AS "RENTAL_ID",r.client_id AS "CLIENT_ID",r.vehicle_id AS "VEHICLE_ID",r.start_date AS "START_DATE",r.end_date AS "END_DATE",r.daily_rate AS "DAILY_RATE",r.total_amount AS "TOTAL_AMOUNT",r.status AS "RENTAL_STATUS",c.first_name AS "CLIENT_FIRST_NAME",c.last_name AS "CLIENT_LAST_NAME",v.brand AS "VEHICLE_BRAND",v.model AS "VEHICLE_MODEL",v.registration_number AS "VEHICLE_REGISTRATION_NUMBER",COALESCE(SUM(p.amount) FILTER (WHERE p.status='COMPLETED'),0) AS "PAID_AMOUNT",GREATEST(r.total_amount-COALESCE(SUM(p.amount) FILTER (WHERE p.status='COMPLETED'),0),0) AS "REMAINING_BALANCE" FROM rentals r JOIN clients c ON c.client_id=r.client_id JOIN vehicles v ON v.vehicle_id=r.vehicle_id LEFT JOIN payments p ON p.rental_id=r.rental_id WHERE r.rental_id=$1 GROUP BY r.rental_id,c.client_id,v.vehicle_id`, [Number(req.params.rentalId)]);
+    if (!rows.length) return res.status(404).json({ error: { message: 'The rental was not found.' } });
+    res.json({ data: rows[0], count: 1 });
+  } catch (e) { fail(res, e, 'retrieve rental payment balance'); }
 });
-
-router.get('/rentals/:rentalId/balance', async (request, response) => {
-  const rentalId = request.params.rentalId;
-  if (!isPositiveInteger(rentalId)) {
-    return response.status(400).json({ error: { message: 'Provide a valid rental ID.' } });
-  }
-
-  let connection;
+router.get('/:id', async (req, res) => {
+  if (!validId(req.params.id)) return res.status(400).json({ error: { message: 'Provide a valid payment ID.' } });
+  try { const payment = await find(Number(req.params.id)); if (!payment) return res.status(404).json({ error: { message: 'The payment was not found.' } }); res.json({ data: payment, count: 1 }); } catch (e) { fail(res, e, 'retrieve payment'); }
+});
+router.post('/', async (req, res) => {
+  const { rentalId, amount, method, reference } = req.body ?? {}, numericAmount = Number(amount);
+  const methods = new Set(['CASH', 'CARD', 'BANK_TRANSFER', 'OTHER']);
+  if (!validId(rentalId) || amount === undefined || amount === null || amount === '' || !Number.isFinite(numericAmount) || numericAmount <= 0 || typeof method !== 'string' || !methods.has(method) || (reference != null && typeof reference !== 'string') || (typeof reference === 'string' && reference.length > 100)) return res.status(400).json({ error: { message: 'Provide a valid rentalId, a positive amount, an allowed method, and an optional reference of at most 100 characters.' } });
   try {
-    connection = await getConnection();
-    const rentalResult = await connection.execute(
-      `SELECT r.RENTAL_ID AS RENTAL_ID,
-              r.CLIENT_ID AS CLIENT_ID,
-              r.VEHICLE_ID AS VEHICLE_ID,
-              r.START_DATE AS START_DATE,
-              r.END_DATE AS END_DATE,
-              r.DAILY_RATE AS DAILY_RATE,
-              r.TOTAL_AMOUNT AS TOTAL_AMOUNT,
-              r.STATUS AS RENTAL_STATUS,
-              c.FIRST_NAME AS CLIENT_FIRST_NAME,
-              c.LAST_NAME AS CLIENT_LAST_NAME,
-              v.BRAND AS VEHICLE_BRAND,
-              v.MODEL AS VEHICLE_MODEL,
-              v.REGISTRATION_NUMBER AS VEHICLE_REGISTRATION_NUMBER
-         FROM CARRENTAL_OWNER.RENTALS r
-         JOIN CARRENTAL_OWNER.CLIENTS c ON c.CLIENT_ID = r.CLIENT_ID
-         JOIN CARRENTAL_OWNER.VEHICLES v ON v.VEHICLE_ID = r.VEHICLE_ID
-        WHERE r.RENTAL_ID = :rentalId`,
-      { rentalId: Number(rentalId) },
-      { outFormat: oracledb.OUT_FORMAT_OBJECT },
-    );
-    const rental = rentalResult.rows?.[0];
-    if (!rental) {
-      return response.status(404).json({ error: { message: 'The rental was not found.' } });
-    }
-
-    const balanceResult = await connection.execute(
-      `BEGIN
-         :remainingBalance := CARRENTAL_OWNER.PAYMENT_PKG.balance_due(:rentalId);
-       END;`,
-      {
-        rentalId: Number(rentalId),
-        remainingBalance: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
-      },
-    );
-    const balanceOut = balanceResult.outBinds?.remainingBalance;
-    const remainingBalance = Array.isArray(balanceOut) ? balanceOut[0] : balanceOut;
-    response.json({
-      data: {
-        ...rental,
-        PAID_AMOUNT: Number(rental.TOTAL_AMOUNT) - Number(remainingBalance),
-        REMAINING_BALANCE: remainingBalance,
-      },
-      count: 1,
+    const paymentId = await withTransaction(async (db) => {
+      const rental = await db.query('SELECT rental_id,total_amount FROM rentals WHERE rental_id=$1 FOR UPDATE', [Number(rentalId)]);
+      if (!rental.rowCount) { const e = new Error(); e.code = 'RENTAL_MISSING'; throw e; }
+      const paid = await db.query("SELECT COALESCE(SUM(amount),0) AS total FROM payments WHERE rental_id=$1 AND status='COMPLETED'", [Number(rentalId)]);
+      if (numericAmount > Number(rental.rows[0].total_amount) - Number(paid.rows[0].total)) { const e = new Error(); e.code = 'PAYMENT_OVER'; throw e; }
+      const inserted = await db.query("INSERT INTO payments (rental_id,amount,method,status,reference) VALUES ($1,$2,$3,'COMPLETED',$4) RETURNING payment_id", [Number(rentalId), numericAmount, method, reference ?? null]);
+      return inserted.rows[0].payment_id;
     });
-  } catch (error) {
-    respondWithDatabaseError(response, error, 'retrieve rental payment balance');
-  } finally {
-    if (connection) {
-      try {
-        await connection.close();
-      } catch (error) {
-        console.error(`Failed to release Oracle connection (${safeErrorCode(error)}).`);
-      }
-    }
-  }
+    const payment = await find(paymentId);
+    if (!payment) return res.status(500).json({ error: { message: 'The payment was recorded, but its details could not be retrieved.' } });
+    res.status(201).json({ data: payment, count: 1 });
+  } catch (e) { fail(res, e, 'record payment'); }
 });
-
-router.get('/:id', async (request, response) => {
-  const paymentId = request.params.id;
-  if (!isPositiveInteger(paymentId)) {
-    return response.status(400).json({ error: { message: 'Provide a valid payment ID.' } });
-  }
-
-  let connection;
-  try {
-    connection = await getConnection();
-    const payment = await findPayment(connection, Number(paymentId));
-    if (!payment) {
-      return response.status(404).json({ error: { message: 'The payment was not found.' } });
-    }
-    response.json({ data: payment, count: 1 });
-  } catch (error) {
-    respondWithDatabaseError(response, error, 'retrieve payment');
-  } finally {
-    if (connection) {
-      try {
-        await connection.close();
-      } catch (error) {
-        console.error(`Failed to release Oracle connection (${safeErrorCode(error)}).`);
-      }
-    }
-  }
-});
-
-router.post('/', async (request, response) => {
-  const body = request.body ?? {};
-  const { rentalId, amount, method, reference } = body;
-  const numericAmount = Number(amount);
-  const allowedMethods = new Set(['CASH', 'CARD', 'BANK_TRANSFER', 'OTHER']);
-  if (!isPositiveInteger(rentalId)
-    || amount === undefined || amount === null || amount === ''
-    || !Number.isFinite(numericAmount) || numericAmount <= 0
-    || typeof method !== 'string' || !allowedMethods.has(method)
-    || (reference !== undefined && reference !== null && typeof reference !== 'string')
-    || (typeof reference === 'string' && reference.length > 100)) {
-    return response.status(400).json({
-      error: { message: 'Provide a valid rentalId, a positive amount, an allowed method, and an optional reference of at most 100 characters.' },
-    });
-  }
-
-  let connection;
-  try {
-    connection = await getConnection();
-    const result = await connection.execute(
-      `BEGIN
-         CARRENTAL_OWNER.PAYMENT_PKG.record_payment(
-           p_rental_id => :rentalId,
-           p_amount => :amount,
-           p_method => :method,
-           p_reference => :reference,
-           p_payment_id => :paymentId
-         );
-       END;`,
-      {
-        rentalId: Number(rentalId),
-        amount: numericAmount,
-        method,
-        reference: reference ?? null,
-        paymentId: { dir: oracledb.BIND_OUT, type: oracledb.NUMBER },
-      },
-    );
-
-    await connection.commit();
-    const outputId = result.outBinds?.paymentId;
-    const paymentId = Array.isArray(outputId) ? outputId[0] : outputId;
-    const payment = await findPayment(connection, paymentId);
-    if (!payment) {
-      return response.status(500).json({ error: { message: 'The payment was recorded, but its details could not be retrieved.' } });
-    }
-    response.status(201).json({ data: payment, count: 1 });
-  } catch (error) {
-    if (connection) {
-      try {
-        await connection.rollback();
-      } catch (rollbackError) {
-        console.error(`Payment creation rollback failed (${safeErrorCode(rollbackError)}).`);
-      }
-    }
-    respondWithDatabaseError(response, error, 'record payment');
-  } finally {
-    if (connection) {
-      try {
-        await connection.close();
-      } catch (error) {
-        console.error(`Failed to release Oracle connection (${safeErrorCode(error)}).`);
-      }
-    }
-  }
-});
-
 export default router;
